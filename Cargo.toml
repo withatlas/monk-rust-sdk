@@ -1,6 +1,6 @@
 [package]
 name = "monk-sdk"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Production-grade Rust SDK for the Monk Events API with automatic retries, exponential backoff, client-side buffering, and circuit breaking."
 license = "MIT"
