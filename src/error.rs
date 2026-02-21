@@ -42,9 +42,7 @@ impl MonkError {
     pub fn is_retryable(&self) -> bool {
         match self {
             MonkError::Api { retryable, .. } => *retryable,
-            MonkError::Network(e) => {
-                e.is_timeout() || e.is_connect() || e.is_request()
-            }
+            MonkError::Network(e) => e.is_timeout() || e.is_connect() || e.is_request(),
             MonkError::Timeout => true,
             // Non-retryable: validation, serialization, buffer full, circuit open
             MonkError::Validation(_)
@@ -55,10 +53,7 @@ impl MonkError {
     }
 
     /// Build an `Api` variant from status code and parsed error body.
-    pub(crate) fn from_api(
-        status: u16,
-        body: crate::models::ApiErrorBody,
-    ) -> Self {
+    pub(crate) fn from_api(status: u16, body: crate::models::ApiErrorBody) -> Self {
         let retryable = classify_retryable(status, body.retry);
         MonkError::Api {
             status,

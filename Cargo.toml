@@ -5,6 +5,7 @@ edition = "2021"
 description = "Production-grade Rust SDK for the Monk Events API with automatic retries, exponential backoff, client-side buffering, and circuit breaking."
 license = "MIT"
 repository = "https://github.com/withaltas/monk-rust-sdk"
+readme = "README.md"
 keywords = ["monk", "events", "sdk", "billing", "usage"]
 categories = ["api-bindings"]
 

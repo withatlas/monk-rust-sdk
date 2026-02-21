@@ -47,7 +47,7 @@ pub mod validation;
 
 // Re-export the primary public API at crate root for ergonomic imports.
 pub use client::{ListEventsRequest, MonkClient, MonkClientBuilder, UsageRequest};
-pub use config::{BufferConfig, ClientConfig, RetryConfig};
+pub use config::{BackpressureStrategy, BufferConfig, ClientConfig, RetryConfig};
 pub use error::MonkError;
 pub use models::{
     ApiErrorBody, ApiErrorDetail, BatchIngestResponse, Event, EventBuilder, EventListResponse,

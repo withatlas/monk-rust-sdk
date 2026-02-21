@@ -41,6 +41,16 @@ impl Default for RetryConfig {
     }
 }
 
+/// Strategy applied when the in-memory event buffer is full.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum BackpressureStrategy {
+    /// Return [`crate::MonkError::BufferFull`] immediately (default).
+    #[default]
+    FailFast,
+    /// Block the caller until space is available in the buffer.
+    Block,
+}
+
 /// Controls the in-memory event buffer used by [`crate::MonkClient::ingest_buffered`].
 #[derive(Debug, Clone)]
 pub struct BufferConfig {
@@ -50,6 +60,10 @@ pub struct BufferConfig {
     pub max_batch_size: usize,
     /// Time between automatic flushes.
     pub flush_interval: Duration,
+    /// Number of batch HTTP requests that can be in-flight concurrently (default 4).
+    pub max_concurrent_flushes: usize,
+    /// What to do when the buffer is full (default [`BackpressureStrategy::FailFast`]).
+    pub backpressure: BackpressureStrategy,
 }
 
 impl Default for BufferConfig {
@@ -58,6 +72,8 @@ impl Default for BufferConfig {
             capacity: 10_000,
             max_batch_size: 10_000,
             flush_interval: Duration::from_millis(500),
+            max_concurrent_flushes: 4,
+            backpressure: BackpressureStrategy::default(),
         }
     }
 }

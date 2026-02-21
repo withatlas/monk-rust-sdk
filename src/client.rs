@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 use uuid::Uuid;
 
-use crate::buffer::{BufferHandle, BufferWorker};
+use crate::buffer::{BufferHandle, BufferWorker, FlushFailureHandler};
 use crate::config::{BufferConfig, ClientConfig, RetryConfig};
 use crate::error::MonkError;
 use crate::models::*;
@@ -23,6 +23,7 @@ pub struct MonkClientBuilder {
     timeout: Duration,
     retry: RetryConfig,
     buffer: BufferConfig,
+    on_flush_failure: Option<FlushFailureHandler>,
 }
 
 impl Default for MonkClientBuilder {
@@ -33,6 +34,7 @@ impl Default for MonkClientBuilder {
             timeout: Duration::from_secs(30),
             retry: RetryConfig::default(),
             buffer: BufferConfig::default(),
+            on_flush_failure: None,
         }
     }
 }
@@ -65,6 +67,18 @@ impl MonkClientBuilder {
     /// Override default buffer configuration.
     pub fn buffer(mut self, config: BufferConfig) -> Self {
         self.buffer = config;
+        self
+    }
+
+    /// Register a callback invoked when a buffered batch flush fails after all
+    /// retries. Receives the number of events that were dropped and the error.
+    ///
+    /// Use this for alerting, metrics, or dead-letter persistence.
+    pub fn on_flush_failure(
+        mut self,
+        handler: impl Fn(usize, &MonkError) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_flush_failure = Some(Arc::new(handler));
         self
     }
 
@@ -104,12 +118,15 @@ impl MonkClientBuilder {
             retry: Arc::clone(&retry_policy),
         });
 
-        // Spawn the background buffer worker
         let inner_clone = Arc::clone(&inner);
-        let (buffer_handle, worker_join) = BufferWorker::spawn(self.buffer, move |events| {
-            let inner = Arc::clone(&inner_clone);
-            async move { inner.do_ingest_batch(events).await.map(|_| ()) }
-        });
+        let (buffer_handle, worker_join) = BufferWorker::spawn(
+            self.buffer,
+            move |events| {
+                let inner = Arc::clone(&inner_clone);
+                async move { inner.do_ingest_batch(events).await.map(|_| ()) }
+            },
+            self.on_flush_failure,
+        );
 
         Ok(MonkClient {
             inner,
@@ -188,7 +205,11 @@ impl MonkClient {
     ///
     /// Events are accumulated and flushed via `POST /v1/events/batch` either when
     /// the batch size threshold is reached or the flush interval elapses.
-    /// Returns immediately. Failed flushes are logged.
+    ///
+    /// Behaviour when the buffer is full depends on
+    /// [`crate::config::BackpressureStrategy`]:
+    /// - `FailFast` (default): returns [`MonkError::BufferFull`] immediately.
+    /// - `Block`: suspends the caller until space is available.
     pub async fn ingest_buffered(&self, mut event: Event) -> crate::error::Result<()> {
         assign_idempotency_key_if_missing(&mut event);
         validation::validate_event(&event)?;
@@ -228,11 +249,7 @@ impl MonkClient {
     /// Begin building a usage query (`GET /v1/usage`).
     ///
     /// `start` and `end` must be in `YYYY-MM-DD` format.
-    pub fn query_usage(
-        &self,
-        start: impl Into<String>,
-        end: impl Into<String>,
-    ) -> UsageRequest {
+    pub fn query_usage(&self, start: impl Into<String>, end: impl Into<String>) -> UsageRequest {
         UsageRequest {
             inner: Arc::clone(&self.inner),
             start: start.into(),
@@ -373,18 +390,22 @@ impl ListEventsRequest {
     /// Execute the query.
     pub async fn send(self) -> crate::error::Result<EventListResponse> {
         let url = format!("{}/v1/events", self.inner.base_url);
+        let event_name = self.event_name;
+        let customer_id = self.customer_id;
+        let start = self.start;
+        let end = self.end;
+        let limit = self.limit;
+        let offset = self.offset;
 
         self.inner
             .retry
             .execute(|attempt| {
                 let url = url.clone();
                 let http = self.inner.http.clone();
-                let event_name = self.event_name.clone();
-                let customer_id = self.customer_id.clone();
-                let start = self.start.clone();
-                let end = self.end.clone();
-                let limit = self.limit;
-                let offset = self.offset;
+                let event_name = event_name.clone();
+                let customer_id = customer_id.clone();
+                let start = start.clone();
+                let end = end.clone();
                 async move {
                     let request_id = Uuid::new_v4().to_string();
                     debug!(attempt, request_id, "GET /v1/events");
@@ -444,23 +465,23 @@ impl UsageRequest {
     /// Execute the query.
     pub async fn send(self) -> crate::error::Result<UsageResponse> {
         let url = format!("{}/v1/usage", self.inner.base_url);
+        let start = self.start;
+        let end = self.end;
+        let event_name = self.event_name;
 
         self.inner
             .retry
             .execute(|attempt| {
                 let url = url.clone();
                 let http = self.inner.http.clone();
-                let start = self.start.clone();
-                let end = self.end.clone();
-                let event_name = self.event_name.clone();
+                let start = start.clone();
+                let end = end.clone();
+                let event_name = event_name.clone();
                 async move {
                     let request_id = Uuid::new_v4().to_string();
                     debug!(attempt, request_id, "GET /v1/usage");
 
-                    let mut params = vec![
-                        ("start", start),
-                        ("end", end),
-                    ];
+                    let mut params = vec![("start", start), ("end", end)];
                     if let Some(ref v) = event_name {
                         params.push(("eventName", v.clone()));
                     }
@@ -500,7 +521,6 @@ async fn parse_response<T: serde::de::DeserializeOwned>(
         return Ok(body);
     }
 
-    // Try to parse the structured error body
     let raw = resp.text().await.unwrap_or_default();
     match serde_json::from_str::<ApiErrorBody>(&raw) {
         Ok(api_err) => Err(MonkError::from_api(status, api_err)),

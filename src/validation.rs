@@ -48,9 +48,7 @@ pub fn validate_batch(events: &[Event]) -> crate::error::Result<()> {
 
     for (i, event) in events.iter().enumerate() {
         if let Err(MonkError::Validation(msg)) = validate_event(event) {
-            return Err(MonkError::Validation(format!(
-                "event at index {i}: {msg}"
-            )));
+            return Err(MonkError::Validation(format!("event at index {i}: {msg}")));
         }
     }
 
